@@ -31,6 +31,29 @@ func LoadConfig(path string) (config Config, err error) {
 
 	viper.AutomaticEnv()
 
+	// Explicitly bind environment variables so Unmarshal can load them.
+	envKeys := []string{
+		"PORT",
+		"MONGO_URI",
+		"DB_NAME",
+		"JWT_SECRET_KEY",
+		"JWT_EXPIRATION_HOURS",
+		"ENABLE_CACHE",
+		"REDIS_ADDR",
+		"REDIS_PASSWORD",
+		"LOG_LEVEL",
+		"LOG_FORMAT",
+		"COOKIE_DOMAINS",
+		"SECURE_COOKIE",
+		"ALLOWED_ORIGINS",
+	}
+
+	for _, key := range envKeys {
+		if err := viper.BindEnv(key); err != nil {
+			return config, err
+		}
+	}
+
 	// Set default values
 	viper.SetDefault("PORT", "8080")
 	viper.SetDefault("ENABLE_CACHE", false)

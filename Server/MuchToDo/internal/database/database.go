@@ -2,6 +2,7 @@ package database
 
 import (
 	"context"
+	"fmt"
 	"time"
 
 	"go.mongodb.org/mongo-driver/mongo"
@@ -17,13 +18,27 @@ func ConnectMongo(uri, dbName string) (*mongo.Client, error) {
 
 	client, err := mongo.Connect(ctx, options.Client().ApplyURI(uri))
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("create MongoDB client: %w", err)
 	}
 
 	// Ping the primary node to verify that the connection is alive.
-	err = client.Ping(ctx, readpref.Primary())
-	if err != nil {
-		return nil, err
+	if err := client.Ping(ctx, readpref.Primary()); err != nil {
+		// Clean up the client if the connection check fails.
+		cleanupCtx, cleanupCancel := context.WithTimeout(
+			context.Background(),
+			5*time.Second,
+		)
+		defer cleanupCancel()
+
+		if disconnectErr := client.Disconnect(cleanupCtx); disconnectErr != nil {
+			return nil, fmt.Errorf(
+				"ping MongoDB: %w; additionally failed to disconnect client: %v",
+				err,
+				disconnectErr,
+			)
+		}
+
+		return nil, fmt.Errorf("ping MongoDB: %w", err)
 	}
 
 	return client, nil

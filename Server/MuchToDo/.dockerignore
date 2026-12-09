@@ -1,0 +1,11 @@
+.git
+.env
+.env.*
+!.env.example
+*.log
+coverage.out
+tmp/
+vendor/
+.DS_Store
+backend-server-inspection
+mongodb.key

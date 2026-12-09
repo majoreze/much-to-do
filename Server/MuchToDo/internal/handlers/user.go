@@ -183,6 +183,7 @@ func (h *UserHandler) Logout(c *gin.Context) {
 // @Failure      409  {object}  map[string]string "Username is already taken"
 // @Failure      500  {object}  map[string]string "Server error"
 // @Router       /users/me [put]
+
 func (h *UserHandler) UpdateUser(c *gin.Context) {
 	userIDHex, exists := c.Get("userID")
 	if !exists {
@@ -203,34 +204,64 @@ func (h *UserHandler) UpdateUser(c *gin.Context) {
 	}
 
 	update := bson.D{}
+	var oldUsername string
+	var newUsername string
 
-	// Handle username change
+	// Handle username change.
 	if dto.Username != nil {
-		newUsername := strings.ToLower(*dto.Username)
+		// Retrieve the current username before updating it.
+		var currentUser struct {
+			Username string `bson:"username"`
+		}
+
+		err := h.collection.FindOne(
+			context.Background(),
+			bson.M{"_id": userID},
+			options.FindOne().SetProjection(bson.M{"username": 1}),
+		).Decode(&currentUser)
+
+		if err != nil {
+			if err == mongo.ErrNoDocuments {
+				c.JSON(http.StatusNotFound, gin.H{"error": "User not found"})
+				return
+			}
+
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to retrieve current username"})
+			return
+		}
+
+		oldUsername = strings.ToLower(currentUser.Username)
+		newUsername = strings.ToLower(*dto.Username)
+
 		if len(newUsername) < 3 {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "Username must be at least 3 characters"})
 			return
 		}
-		// Check if the new username is already taken by ANOTHER user
+
+		// Check if the new username is already taken by another user.
 		filter := bson.M{
 			"username": newUsername,
-			"_id":      bson.M{"$ne": userID}, // Check for users other than the current one
+			"_id":      bson.M{"$ne": userID},
 		}
+
 		count, err := h.collection.CountDocuments(context.Background(), filter)
 		if err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "Database error while checking username"})
 			return
 		}
+
 		if count > 0 {
 			c.JSON(http.StatusConflict, gin.H{"error": "Username is already taken"})
 			return
 		}
+
 		update = append(update, bson.E{Key: "username", Value: newUsername})
 	}
 
 	if dto.FirstName != nil {
 		update = append(update, bson.E{Key: "firstName", Value: *dto.FirstName})
 	}
+
 	if dto.LastName != nil {
 		update = append(update, bson.E{Key: "lastName", Value: *dto.LastName})
 	}
@@ -240,10 +271,18 @@ func (h *UserHandler) UpdateUser(c *gin.Context) {
 		return
 	}
 
-	update = append(update, bson.E{Key: "updatedAt", Value: primitive.NewDateTimeFromTime(time.Now())})
+	update = append(update, bson.E{
+		Key:   "updatedAt",
+		Value: primitive.NewDateTimeFromTime(time.Now()),
+	})
 
 	filter := bson.M{"_id": userID}
-	result, err := h.collection.UpdateOne(context.Background(), filter, bson.D{{Key: "$set", Value: update}})
+	result, err := h.collection.UpdateOne(
+		context.Background(),
+		filter,
+		bson.D{{Key: "$set", Value: update}},
+	)
+
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to update profile"})
 		return
@@ -252,6 +291,25 @@ func (h *UserHandler) UpdateUser(c *gin.Context) {
 	if result.MatchedCount == 0 {
 		c.JSON(http.StatusNotFound, gin.H{"error": "User not found"})
 		return
+	}
+
+	// Maintain the username cache after a successful database update.
+	if dto.Username != nil && oldUsername != newUsername {
+		cacheCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+
+		oldCacheKey := fmt.Sprintf("username-taken:%s", oldUsername)
+		newCacheKey := fmt.Sprintf("username-taken:%s", newUsername)
+
+		if oldUsername != "" {
+			if err := h.cache.Delete(cacheCtx, oldCacheKey); err != nil {
+				log.Printf("Could not invalidate old username cache key: %v", err)
+			}
+		}
+
+		if err := h.cache.Set(cacheCtx, newCacheKey, true, 24*time.Hour); err != nil {
+			log.Printf("Could not update new username cache key: %v", err)
+		}
 	}
 
 	c.JSON(http.StatusOK, gin.H{"message": "Profile updated successfully"})
@@ -349,6 +407,32 @@ func (h *UserHandler) DeleteUser(c *gin.Context) {
 		return
 	}
 
+	// Retrieve the username before deleting the account.
+	var currentUser struct {
+		Username string `bson:"username"`
+	}
+
+	lookupCtx, cancelLookup := context.WithTimeout(c.Request.Context(), 5*time.Second)
+	defer cancelLookup()
+
+	err = h.collection.FindOne(
+		lookupCtx,
+		bson.M{"_id": userID},
+		options.FindOne().SetProjection(bson.M{"username": 1}),
+	).Decode(&currentUser)
+
+	if err != nil {
+		if err == mongo.ErrNoDocuments {
+			c.JSON(http.StatusNotFound, gin.H{"error": "User not found"})
+			return
+		}
+
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to retrieve user"})
+		return
+	}
+
+	oldUsername := strings.ToLower(currentUser.Username)
+
 	// Use a transaction to ensure both the user and their todos are deleted
 	session, err := h.dbClient.StartSession()
 	if err != nil {
@@ -385,6 +469,17 @@ func (h *UserHandler) DeleteUser(c *gin.Context) {
 		}
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to delete account: " + err.Error()})
 		return
+	}
+	// Invalidate the deleted user's username cache entry.
+	if oldUsername != "" {
+		cacheKey := fmt.Sprintf("username-taken:%s", oldUsername)
+
+		cacheCtx, cancelCache := context.WithTimeout(c.Request.Context(), 3*time.Second)
+		defer cancelCache()
+
+		if err := h.cache.Delete(cacheCtx, cacheKey); err != nil {
+			log.Printf("Could not invalidate deleted username cache key: %v", err)
+		}
 	}
 
 	// Clear the session cookie

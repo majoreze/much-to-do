@@ -24,8 +24,10 @@ profile.cov
 go.work
 go.work.sum
 
-# env file
+# Environment files
 .env
+.env.*
+!.env.example
 
 # Editor/IDE
 # .idea/
@@ -36,3 +38,11 @@ docker-compose.test.yaml
 mongodb.key
 mongo-keyfile
 
+# macOS
+.DS_Store
+
+# Local build and inspection artifacts
+backend-server-inspection
+
+# Dependency audit backups
+*.pre-audit

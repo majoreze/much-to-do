@@ -1,0 +1,101 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: backend-api
+  namespace: starttech
+  labels:
+    app: backend-api
+
+spec:
+  replicas: 2
+
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+
+  selector:
+    matchLabels:
+      app: backend-api
+
+  template:
+    metadata:
+      labels:
+        app: backend-api
+
+    spec:
+      containers:
+        - name: backend-api
+          image: 797260139832.dkr.ecr.us-east-1.amazonaws.com/starttech-backend-api:assessment-v1
+          imagePullPolicy: IfNotPresent
+
+          ports:
+            - name: http
+              containerPort: 8080
+              protocol: TCP
+
+          env:
+            - name: PORT
+              value: "8080"
+
+            - name: DB_NAME
+              value: "much_todo_db"
+
+            - name: ENABLE_CACHE
+              value: "true"
+
+            - name: REDIS_ADDR
+              value: "starttech-redis.xrn6jz.0001.use1.cache.amazonaws.com:6379"
+
+
+            - name: COOKIE_DOMAINS
+              value: "djfnymvfosx8s.cloudfront.net"
+
+            - name: SECURE_COOKIE
+              value: "true"
+
+            - name: ALLOWED_ORIGINS
+              value: "https://djfnymvfosx8s.cloudfront.net"
+            - name: MONGO_URI
+              valueFrom:
+                secretKeyRef:
+                  name: backend-secret
+                  key: MONGO_URI
+
+            - name: JWT_SECRET_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: backend-secret
+                  key: JWT_SECRET_KEY
+
+          startupProbe:
+            httpGet:
+              path: /ping
+              port: http
+            periodSeconds: 10
+            failureThreshold: 30
+
+          livenessProbe:
+            httpGet:
+              path: /ping
+              port: http
+            periodSeconds: 20
+            timeoutSeconds: 2
+            failureThreshold: 3
+
+          readinessProbe:
+            httpGet:
+              path: /api/health
+              port: http
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 3
+
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi

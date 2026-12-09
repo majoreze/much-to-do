@@ -9,8 +9,6 @@ import (
 
 	"github.com/Innocent9712/much-to-do/Server/MuchToDo/docs"
 	"github.com/Innocent9712/much-to-do/Server/MuchToDo/internal/handlers"
-
-	_ "github.com/Innocent9712/much-to-do/Server/MuchToDo/docs"
 )
 
 // RegisterRoutes sets up all application routes.
@@ -21,24 +19,29 @@ func RegisterRoutes(
 	healthHandler *handlers.HealthHandler,
 	authMiddleware gin.HandlerFunc,
 ) {
-	// Public routes
-	router.GET("/health", healthHandler.CheckHealth)
+	// All application routes use the /api prefix.
+	api := router.Group("/api")
 
-	// Swagger documentation route
-	router.GET("/swagger/*any", func(c *gin.Context) {
+	// Public health endpoint.
+	api.GET("/health", healthHandler.CheckHealth)
+
+	// Swagger documentation route.
+	api.GET("/swagger/*any", func(c *gin.Context) {
 		scheme := "http"
-		if c.Request.TLS != nil || strings.HasPrefix(c.Request.Header.Get("X-Forwarded-Proto"), "https") {
+
+		if c.Request.TLS != nil ||
+			strings.HasPrefix(c.Request.Header.Get("X-Forwarded-Proto"), "https") {
 			scheme = "https"
 		}
 
 		docs.SwaggerInfo.Host = c.Request.Host
 		docs.SwaggerInfo.Schemes = []string{scheme}
 
-		// Delegate to gin-swagger after updating docs
 		ginSwagger.WrapHandler(swaggerFiles.Handler)(c)
 	})
 
-	authRoutes := router.Group("/auth")
+	// Public authentication routes.
+	authRoutes := api.Group("/auth")
 	{
 		authRoutes.POST("/register", userHandler.Register)
 		authRoutes.POST("/login", userHandler.Login)
@@ -46,11 +49,10 @@ func RegisterRoutes(
 		authRoutes.GET("/username-check/:username", userHandler.CheckUsernameAvailability)
 	}
 
-	// Protected routes
-	protected := router.Group("")
+	// Protected application routes.
+	protected := api.Group("")
 	protected.Use(authMiddleware)
 	{
-		// Protected task routes (using /tasks to avoid conflict with frontend /todos route)
 		taskRoutes := protected.Group("/tasks")
 		{
 			taskRoutes.POST("", todoHandler.CreateTodo)
@@ -60,7 +62,6 @@ func RegisterRoutes(
 			taskRoutes.DELETE("/:id", todoHandler.DeleteTodo)
 		}
 
-		// Protected user routes
 		userRoutes := protected.Group("/users")
 		{
 			userRoutes.GET("/me", userHandler.GetCurrentUser)

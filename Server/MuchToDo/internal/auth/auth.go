@@ -37,7 +37,7 @@ func (s *TokenService) GenerateToken(userID string) (string, error) {
 // It returns the user ID (subject) if the token is valid.
 func (s *TokenService) ValidateToken(tokenString string) (string, error) {
 	token, err := jwt.Parse(tokenString, func(token *jwt.Token) (interface{}, error) {
-		if _, ok := token.Method.(*jwt.SigningMethodHMAC); !ok {
+		if token.Method != jwt.SigningMethodHS256 {
 			return nil, errors.New("unexpected signing method")
 		}
 		return []byte(s.secretKey), nil

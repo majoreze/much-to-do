@@ -2,8 +2,9 @@ package auth
 
 import (
 	"testing"
-	// "time"
+	"time"
 
+	"github.com/golang-jwt/jwt/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -54,5 +55,37 @@ func TestTokenService(t *testing.T) {
 
 		_, err = tokenSvc.ValidateToken(token) // Assuming the service's ValidateToken expects the raw token
 		assert.NoError(t, err, "Validation should succeed even without the Bearer prefix in this context")
+	})
+
+	t.Run("Validate Token - Expired Token", func(t *testing.T) {
+		claims := jwt.MapClaims{
+			"sub": userID,
+			"iat": time.Now().Add(-2 * time.Hour).Unix(),
+			"exp": time.Now().Add(-1 * time.Hour).Unix(),
+		}
+
+		expiredToken := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)
+
+		tokenString, err := expiredToken.SignedString([]byte(secretKey))
+		require.NoError(t, err)
+
+		_, err = tokenSvc.ValidateToken(tokenString)
+		assert.Error(t, err, "Validation should reject an expired token")
+	})
+
+	t.Run("Validate Token - Unexpected Signing Algorithm", func(t *testing.T) {
+		claims := jwt.MapClaims{
+			"sub": userID,
+			"iat": time.Now().Unix(),
+			"exp": time.Now().Add(time.Hour).Unix(),
+		}
+
+		unexpectedToken := jwt.NewWithClaims(jwt.SigningMethodHS512, claims)
+
+		tokenString, err := unexpectedToken.SignedString([]byte(secretKey))
+		require.NoError(t, err)
+
+		_, err = tokenSvc.ValidateToken(tokenString)
+		assert.Error(t, err, "Validation should reject tokens signed with HS512")
 	})
 }
