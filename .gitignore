@@ -46,3 +46,7 @@ backend-server-inspection
 
 # Dependency audit backups
 *.pre-audit
+
+# Temporary backup files
+*.backup
+*.bak
