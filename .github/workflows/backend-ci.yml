@@ -1,5 +1,5 @@
-name: Backend CI
 
+name: Backend CI
 on:
   push:
     branches:
@@ -80,6 +80,7 @@ jobs:
   build:
     name: Backend Build and Docker Validation
     runs-on: ubuntu-latest
+
     needs:
       - unit-tests
       - integration-tests
@@ -106,3 +107,116 @@ jobs:
 
       - name: Build Docker image
         run: docker build -t muchtodo-backend:ci .
+
+  publish-and-deploy:
+    name: Publish Image and Deploy to EKS
+    runs-on: ubuntu-latest
+
+    needs:
+      - unit-tests
+      - integration-tests
+      - build
+
+    # Deploy only after a push to the approved branch.
+    # Pull requests and manual workflow runs do not deploy.
+    if: github.event_name == 'push' && github.ref == 'refs/heads/feature/full-stack'
+
+    permissions:
+      contents: read
+      id-token: write
+
+    concurrency:
+      group: starttech-backend-deployment
+      cancel-in-progress: false
+
+    defaults:
+      run:
+        working-directory: Server/MuchToDo
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Configure AWS credentials through GitHub OIDC
+        uses: aws-actions/configure-aws-credentials@v6.3.2
+        with:
+          role-to-assume: arn:aws:iam::797260139832:role/GitHubActionsStartTechAppRole
+          aws-region: us-east-1
+          allowed-account-ids: '797260139832'
+
+      - name: Verify AWS identity
+        run: aws sts get-caller-identity
+
+      - name: Log in to Amazon ECR
+        id: login-ecr
+        uses: aws-actions/amazon-ecr-login@v2.1.7
+
+
+      - name: Build and push backend image
+        env:
+          ECR_REGISTRY: ${{ steps.login-ecr.outputs.registry }}
+          ECR_REPOSITORY: starttech-backend-api
+          IMAGE_TAG: ${{ github.sha }}
+        run: |
+          if aws ecr describe-images \
+            --repository-name "$ECR_REPOSITORY" \
+            --image-ids imageTag="$IMAGE_TAG" \
+            >/dev/null 2>ecr-error.log; then
+
+            echo "Image already exists. Reusing $IMAGE_TAG"
+
+          else
+            if grep -q "ImageNotFoundException" ecr-error.log; then
+              echo "Image not found. Building and publishing $IMAGE_TAG"
+              docker build -t "$ECR_REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG" .
+              docker push "$ECR_REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG"
+            else
+              echo "ERROR: Unable to check ECR image."
+              cat ecr-error.log >&2
+              exit 1
+            fi
+          fi
+
+      - name: Configure kubectl for EKS
+        run: |
+          aws eks update-kubeconfig \
+            --region us-east-1 \
+            --name starttech-cluster
+
+      - name: Update backend Deployment image
+        env:
+          ECR_REGISTRY: ${{ steps.login-ecr.outputs.registry }}
+          ECR_REPOSITORY: starttech-backend-api
+          IMAGE_TAG: ${{ github.sha }}
+        run: |
+          kubectl set image deployment/backend-api \
+            backend-api="$ECR_REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG" \
+            -n starttech
+
+      - name: Verify Kubernetes rollout
+        run: |
+          kubectl rollout status deployment/backend-api \
+            -n starttech \
+            --timeout=180s
+
+      - name: Confirm deployed image
+        env:
+          ECR_REGISTRY: ${{ steps.login-ecr.outputs.registry }}
+          ECR_REPOSITORY: starttech-backend-api
+          IMAGE_TAG: ${{ github.sha }}
+        run: |
+          EXPECTED_IMAGE="$ECR_REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG"
+
+          ACTUAL_IMAGE=$(kubectl get deployment backend-api \
+            -n starttech \
+            -o=jsonpath='{.spec.template.spec.containers[?(@.name=="backend-api")].image}')
+
+          echo "Expected image: $EXPECTED_IMAGE"
+          echo "Actual image:   $ACTUAL_IMAGE"
+
+          if [ "$ACTUAL_IMAGE" != "$EXPECTED_IMAGE" ]; then
+            echo "ERROR: Deployed image does not match the expected image."
+            exit 1
+          fi
+
+          echo "Deployment image verified successfully."
